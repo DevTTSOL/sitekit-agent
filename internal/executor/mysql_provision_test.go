@@ -29,6 +29,25 @@ func TestInstalledMySQLWithMissingCredentialsIsRepaired(t *testing.T) {
 	}
 }
 
+func TestMySQLRepairHonorsStartsDisabled(t *testing.T) {
+	executor, credentialDir, _ := newFakeMySQLExecutor(t)
+	if err := os.WriteFile(filepath.Join(credentialDir, ".mysql8_root"), []byte("root-secret"), 0600); err != nil {
+		t.Fatal("write root credential")
+	}
+	t.Setenv("MYSQL_TEST_MARIADB_INACTIVE", "1")
+
+	result := executor.handleProvisionMySQL(context.Background(), json.RawMessage(`{"force":true,"starts_disabled":true}`))
+	if !result.Success {
+		t.Fatalf("forced repair failed: %s", result.Error)
+	}
+	systemctlLog := readTestFile(t, filepath.Join(filepath.Dir(credentialDir), "systemctl.log"))
+	for _, command := range []string{"stop mysql", "disable mysql"} {
+		if !strings.Contains(systemctlLog, command) {
+			t.Fatalf("service state command %q was not executed: %s", command, systemctlLog)
+		}
+	}
+}
+
 func TestForcedMySQLRepairDoesNotChangeFilesWhenRootAuthFails(t *testing.T) {
 	executor, credentialDir, sqlLog := newFakeMySQLExecutor(t)
 	rootPath := filepath.Join(credentialDir, ".mysql8_root")
@@ -275,7 +294,17 @@ exit 0
 	if err := os.WriteFile(filepath.Join(binDir, "mysql"), []byte(fakeMySQL), 0700); err != nil {
 		t.Fatal("write fake mysql client")
 	}
-	fakeSystemctl := "#!/bin/sh\nif [ \"$1\" = \"is-active\" ]; then printf 'active\\n'; fi\nexit 0\n"
+	fakeSystemctl := `#!/bin/sh
+printf '%s\n' "$*" >> "$MYSQL_TEST_SYSTEMCTL_LOG"
+if [ "$1" = "is-active" ]; then
+  if [ "$2" = "mariadb" ] && [ "${MYSQL_TEST_MARIADB_INACTIVE:-}" = "1" ]; then
+    printf 'inactive\n'
+  else
+    printf 'active\n'
+  fi
+fi
+exit 0
+`
 	if err := os.WriteFile(filepath.Join(binDir, "systemctl"), []byte(fakeSystemctl), 0700); err != nil {
 		t.Fatal("write fake systemctl")
 	}
@@ -290,6 +319,7 @@ exit 0
 	logPath := filepath.Join(root, "sql.log")
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("MYSQL_TEST_SQL_LOG", logPath)
+	t.Setenv("MYSQL_TEST_SYSTEMCTL_LOG", filepath.Join(root, "systemctl.log"))
 	executor := NewExecutor(time.Second, DatabaseConfig{User: "sitekit", Password: "stale-config-password"}, DatabaseConfig{})
 	executor.mysqlBinaryPath = mysqlBinaryPath
 	executor.mysqlCredentialDir = credentialDir

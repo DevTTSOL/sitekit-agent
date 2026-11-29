@@ -572,8 +572,7 @@ func (e *Executor) handleProvisionMySQL(ctx context.Context, payload json.RawMes
 
 	if mysqlInstalled {
 		output.WriteString("MySQL is already installed\n")
-		_, sitekitCredentialErr := os.Stat(e.mysqlCredentialDir + "/.mysql8_sitekit")
-if p.Force || readMySQLCredential(e.mysqlCredentialDir+"/.mysql8_sitekit") == "" {
+		if p.Force || readMySQLCredential(e.mysqlCredentialDir+"/.mysql8_sitekit") == "" {
 			if !e.isServiceActive(ctx, "mysql") {
 				return comm.JobResult{Success: false, Output: output.String(), Error: "MySQL is installed but not active; start MySQL before repairing credentials"}
 			}
@@ -582,7 +581,6 @@ if p.Force || readMySQLCredential(e.mysqlCredentialDir+"/.mysql8_sitekit") == ""
 				return comm.JobResult{Success: false, Output: output.String(), Error: err.Error()}
 			}
 			output.WriteString("MySQL credentials repaired\n")
-			return comm.JobResult{Success: true, Output: output.String()}
 		}
 
 		mariadbActive := e.isServiceActive(ctx, "mariadb")
