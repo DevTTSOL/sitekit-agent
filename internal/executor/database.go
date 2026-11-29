@@ -39,9 +39,6 @@ func (e *Executor) mysqlCredentialsForEngine(engine string) (string, string) {
 		if password := readMySQLCredential(filepath.Join(e.mysqlCredentialDir, ".mysql8_sitekit")); password != "" {
 			return "sitekit", password
 		}
-		if e.mysqlConfig.User != "" && e.mysqlConfig.Password != "" {
-			return e.mysqlConfig.User, e.mysqlConfig.Password
-		}
 		return "", ""
 	}
 

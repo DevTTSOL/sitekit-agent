@@ -204,6 +204,11 @@ func TestMySQLCredentialSelectionIsEngineAware(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(credentialDir, ".mysql_sitekit"), []byte("mariadb-password"), 0600); err != nil {
 		t.Fatal("write MariaDB credential")
 	}
+	executor.mysqlConfig.User = "sitekit"
+	executor.mysqlConfig.Password = "stale-mariadb-password"
+	if user, password := executor.mysqlCredentialsForEngine("mysql"); user != "" || password != "" {
+		t.Fatal("MySQL fell back to the shared config credentials")
+	}
 	if err := os.WriteFile(filepath.Join(credentialDir, ".mysql8_sitekit"), []byte("mysql8-password"), 0600); err != nil {
 		t.Fatal("write MySQL credential")
 	}
