@@ -29,10 +29,13 @@ type DatabaseConfig struct {
 }
 
 type Executor struct {
-	defaultTimeout time.Duration
-	handlers       map[string]JobHandler
-	mysqlConfig    DatabaseConfig
-	postgresConfig DatabaseConfig
+	defaultTimeout     time.Duration
+	handlers           map[string]JobHandler
+	mysqlConfig        DatabaseConfig
+	postgresConfig     DatabaseConfig
+	mysqlBinaryPath    string
+	mysqlCredentialDir string
+	agentConfigPath    string
 }
 
 type commandOptions struct {
@@ -44,10 +47,13 @@ type commandOptions struct {
 
 func NewExecutor(timeout time.Duration, mysqlCfg, postgresCfg DatabaseConfig) *Executor {
 	return &Executor{
-		defaultTimeout: timeout,
-		handlers:       make(map[string]JobHandler),
-		mysqlConfig:    mysqlCfg,
-		postgresConfig: postgresCfg,
+		defaultTimeout:     timeout,
+		handlers:           make(map[string]JobHandler),
+		mysqlConfig:        mysqlCfg,
+		postgresConfig:     postgresCfg,
+		mysqlBinaryPath:    "/usr/bin/mysql",
+		mysqlCredentialDir: "/opt/sitekit/config",
+		agentConfigPath:    "/opt/sitekit/agent.yaml",
 	}
 }
 

@@ -1116,7 +1116,11 @@ func (e *Executor) handleCreateDatabase(ctx context.Context, payload json.RawMes
 				return comm.JobResult{Success: false, Output: output.String(), Error: err.Error()}
 			}
 
-			grant := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s@%s; FLUSH PRIVILEGES;", database, quotedUser, quotedHost)
+			privileges := "ALL PRIVILEGES"
+			if p.DatabaseType == "mysql" {
+				privileges = mysqlDatabasePrivileges
+			}
+			grant := fmt.Sprintf("GRANT %s ON %s.* TO %s@%s;", privileges, database, quotedUser, quotedHost)
 			out, _, err = e.runMySQLQuery(ctx, grant)
 			output.WriteString(out + "\n")
 			if err != nil {
@@ -2034,9 +2038,13 @@ func (e *Executor) handleCreateDatabaseUser(ctx context.Context, payload json.Ra
 		if quoteErr != nil {
 			return comm.JobResult{Success: false, Error: quoteErr.Error()}
 		}
+		privileges := "ALL PRIVILEGES"
+		if p.Type == "mysql" {
+			privileges = mysqlDatabasePrivileges
+		}
 		query := fmt.Sprintf(
-			"CREATE USER IF NOT EXISTS %s@%s IDENTIFIED BY %s; GRANT ALL PRIVILEGES ON %s.* TO %s@%s; FLUSH PRIVILEGES;",
-			username, quotedHost, password, database, username, quotedHost,
+			"CREATE USER IF NOT EXISTS %s@%s IDENTIFIED BY %s; GRANT %s ON %s.* TO %s@%s;",
+			username, quotedHost, password, privileges, database, username, quotedHost,
 		)
 		output, exitCode, err = e.runMySQLQuery(ctx, query)
 	case "postgresql":
@@ -2140,6 +2148,9 @@ func (e *Executor) handleExportDatabase(ctx context.Context, payload json.RawMes
 	switch p.Type {
 	case "mysql", "mariadb":
 		args := []string{}
+		if p.Type == "mysql" {
+			args = append(args, "--no-tablespaces")
+		}
 		if !p.IncludeData {
 			args = append(args, "--no-data")
 		}
@@ -2416,6 +2427,14 @@ func (e *Executor) handleDatabaseBackup(ctx context.Context, payload json.RawMes
 	var exitCode int
 	switch p.DatabaseType {
 	case "mysql", "mariadb":
+		if p.DatabaseType == "mysql" {
+			output, exitCode, err = e.runMySQLProgram(
+				ctx, "mysqldump",
+				[]string{"--single-transaction", "--quick", "--lock-tables=false", "--no-tablespaces", p.DatabaseName},
+				nil, backupHandle,
+			)
+			break
+		}
 		output, exitCode, err = e.runMySQLProgram(
 			ctx, "mysqldump",
 			[]string{"--single-transaction", "--quick", "--lock-tables=false", p.DatabaseName},
@@ -3941,8 +3960,10 @@ func (e *Executor) handleTestDatabaseConnection(ctx context.Context, payload jso
 	output.WriteString(fmt.Sprintf("Testing %s connection...\n", p.ServiceType))
 
 	switch p.ServiceType {
-	case "mysql", "mariadb":
-		return e.testMySQLConnection(ctx, &output)
+	case "mysql":
+		return e.testMySQLConnection(ctx, &output, "mysql")
+	case "mariadb":
+		return e.testMySQLConnection(ctx, &output, "mariadb")
 	case "postgresql":
 		return e.testPostgreSQLConnection(ctx, &output)
 	default:
@@ -3954,9 +3975,17 @@ func (e *Executor) handleTestDatabaseConnection(ctx context.Context, payload jso
 	}
 }
 
-func (e *Executor) testMySQLConnection(ctx context.Context, output *strings.Builder) comm.JobResult {
-	_, password := e.mysqlCredentials()
-	out, _, err := e.runMySQLQuery(ctx, "SELECT 'Connection OK' as status;")
+func (e *Executor) testMySQLConnection(ctx context.Context, output *strings.Builder, engine string) comm.JobResult {
+	user, password := e.mysqlCredentialsForEngine(engine)
+	out, _, err := e.runMySQLProgramWithCredentials(
+		ctx,
+		mysqlProgramForEngine(engine),
+		user,
+		password,
+		nil,
+		strings.NewReader("SELECT 'Connection OK' as status;\n"),
+		nil,
+	)
 	output.WriteString(out)
 
 	if err != nil {
