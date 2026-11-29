@@ -2,6 +2,8 @@ package executor
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/avansaber/sitekit-agent/internal/comm"
 	"github.com/rs/zerolog/log"
+	"go.yaml.in/yaml/v3"
 )
 
 // Provisioning handlers for software installation
@@ -532,7 +535,7 @@ func (e *Executor) handleProvisionMariaDB(ctx context.Context, payload json.RawM
 	}
 
 	// Update agent config with database credentials
-	e.updateAgentConfigWithMySQL(sitekitPass)
+	e.addAgentConfigWithMySQLIfMissing(sitekitPass)
 
 	output.WriteString("MariaDB installed and secured\n")
 	return comm.JobResult{Success: true, Output: output.String()}
@@ -547,7 +550,9 @@ func (e *Executor) handleProvisionMySQL(ctx context.Context, payload json.RawMes
 		StartsDisabled bool   `json:"starts_disabled"`
 		Force          bool   `json:"force"` // If true, re-generate credentials even if they exist
 	}
-	json.Unmarshal(payload, &p)
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
 
 	if p.Version == "" {
 		p.Version = "8.4" // Default to LTS
@@ -556,28 +561,31 @@ func (e *Executor) handleProvisionMySQL(ctx context.Context, payload json.RawMes
 	log.Info().Int64("step_id", p.StepID).Str("version", p.Version).Bool("force", p.Force).Msg("Provisioning MySQL")
 	var output strings.Builder
 
-	// If force flag is set, remove existing credentials to regenerate them
-	if p.Force {
-		output.WriteString("=== Force mode: Regenerating credentials ===\n")
-		configDir := "/opt/sitekit/config"
-		os.Remove(configDir + "/.mysql8_root")
-		os.Remove(configDir + "/.mysql8_sitekit")
-	}
-
 	// Check if MySQL is already installed
 	mysqlInstalled := false
-	if _, err := os.Stat("/usr/bin/mysql"); err == nil {
+	if _, err := os.Stat(e.mysqlBinaryPath); err == nil {
 		versionOut, _, _ := e.RunCommandWithExitCode(ctx, "mysql", "--version")
 		if !strings.Contains(strings.ToLower(versionOut), "mariadb") {
 			mysqlInstalled = true
 		}
 	}
 
-	// Check if MariaDB is currently active
-	mariadbActive := e.isServiceActive(ctx, "mariadb")
-
 	if mysqlInstalled {
 		output.WriteString("MySQL is already installed\n")
+		_, sitekitCredentialErr := os.Stat(e.mysqlCredentialDir + "/.mysql8_sitekit")
+		if p.Force || sitekitCredentialErr != nil {
+			if !e.isServiceActive(ctx, "mysql") {
+				return comm.JobResult{Success: false, Output: output.String(), Error: "MySQL is installed but not active; start MySQL before repairing credentials"}
+			}
+			output.WriteString("=== Repairing MySQL 8 credentials ===\n")
+			if err := e.repairMySQLCredentials(ctx); err != nil {
+				return comm.JobResult{Success: false, Output: output.String(), Error: err.Error()}
+			}
+			output.WriteString("MySQL credentials repaired\n")
+			return comm.JobResult{Success: true, Output: output.String()}
+		}
+
+		mariadbActive := e.isServiceActive(ctx, "mariadb")
 		if mariadbActive || p.StartsDisabled {
 			// MariaDB is running or we're asked to keep MySQL disabled
 			output.WriteString("MariaDB is active - keeping MySQL stopped\n")
@@ -591,6 +599,7 @@ func (e *Executor) handleProvisionMySQL(ctx context.Context, payload json.RawMes
 		return comm.JobResult{Success: true, Output: output.String()}
 	}
 
+	mariadbActive := e.isServiceActive(ctx, "mariadb")
 	output.WriteString("=== Installing MySQL ===\n")
 
 	installOut, _, installErr := e.runCommandWithExitCode(
@@ -616,66 +625,12 @@ func (e *Executor) handleProvisionMySQL(ctx context.Context, payload json.RawMes
 		e.RunCommandWithExitCode(ctx, "systemctl", "start", "mysql")
 	}
 
-	// Check if credentials already exist
-	configDir := "/opt/sitekit/config"
-	os.MkdirAll(configDir, 0755)
-
-	// For credential setup, we need MySQL running temporarily
-	needsCredentialSetup := false
-	if _, err := os.Stat(configDir + "/.mysql8_root"); os.IsNotExist(err) {
-		needsCredentialSetup = true
-	}
-
-	if needsCredentialSetup {
-		// Temporarily start MySQL for credential setup if it's not running
-		wasRunning := e.isServiceActive(ctx, "mysql")
-		if !wasRunning {
-			// Stop MariaDB temporarily if needed
-			if mariadbActive {
-				e.RunCommandWithExitCode(ctx, "systemctl", "stop", "mariadb")
-			}
-			e.RunCommandWithExitCode(ctx, "systemctl", "start", "mysql")
-		}
-
-		// Generate and set root password
-		rootPass, _, _ := e.RunCommandWithExitCode(ctx, "openssl", "rand", "-base64", "24")
-		rootPass = strings.TrimSpace(rootPass)
-
-		// Secure the installation (first command runs without auth, then use secure method)
-		e.runMySQLCommandNoAuth(ctx, fmt.Sprintf("ALTER USER 'root'@'localhost' IDENTIFIED WITH caching_sha2_password BY '%s';", rootPass))
-		e.runMySQLCommand(ctx, "root", rootPass, "DELETE FROM mysql.user WHERE User='';")
-		e.runMySQLCommand(ctx, "root", rootPass, "DROP DATABASE IF EXISTS test;")
-		e.runMySQLCommand(ctx, "root", rootPass, "FLUSH PRIVILEGES;")
-
-		// Store MySQL 8.x credentials separately from MariaDB
-		if err := os.WriteFile(configDir+"/.mysql8_root", []byte(rootPass), 0600); err != nil {
-			output.WriteString(fmt.Sprintf("Warning: failed to save root password: %v\n", err))
-		}
-
-		// Create sitekit system user
-		sitekitPass, _, _ := e.RunCommandWithExitCode(ctx, "openssl", "rand", "-base64", "24")
-		sitekitPass = strings.TrimSpace(sitekitPass)
-
-		e.runMySQLCommand(ctx, "root", rootPass,
-			fmt.Sprintf("CREATE USER IF NOT EXISTS 'sitekit'@'localhost' IDENTIFIED WITH caching_sha2_password BY '%s';", sitekitPass))
-		e.runMySQLCommand(ctx, "root", rootPass,
-			"GRANT ALL PRIVILEGES ON *.* TO 'sitekit'@'localhost' WITH GRANT OPTION;")
-		e.runMySQLCommand(ctx, "root", rootPass, "FLUSH PRIVILEGES;")
-
-		if err := os.WriteFile(configDir+"/.mysql8_sitekit", []byte(sitekitPass), 0600); err != nil {
-			output.WriteString(fmt.Sprintf("Warning: failed to save sitekit password: %v\n", err))
-		}
-
-		// Restore original state
-		if !wasRunning {
-			e.RunCommandWithExitCode(ctx, "systemctl", "stop", "mysql")
-			e.RunCommandWithExitCode(ctx, "systemctl", "disable", "mysql")
-			if mariadbActive {
-				e.RunCommandWithExitCode(ctx, "systemctl", "start", "mariadb")
-			}
+	if e.isServiceActive(ctx, "mysql") {
+		if err := e.repairMySQLCredentials(ctx); err != nil {
+			return comm.JobResult{Success: false, Output: output.String(), Error: err.Error()}
 		}
 	} else {
-		output.WriteString("MySQL credentials already configured\n")
+		output.WriteString("MySQL credentials will be configured when MySQL is activated\n")
 	}
 
 	if mariadbActive || p.StartsDisabled {
@@ -684,6 +639,74 @@ func (e *Executor) handleProvisionMySQL(ctx context.Context, payload json.RawMes
 		output.WriteString("MySQL installed and secured\n")
 	}
 	return comm.JobResult{Success: true, Output: output.String()}
+}
+
+func (e *Executor) repairMySQLCredentials(ctx context.Context) error {
+	rootPassword := readMySQLCredential(e.mysqlCredentialDir + "/.mysql8_root")
+	adminUser, adminPassword := "root", rootPassword
+	adminArgs := []string(nil)
+	adminAuthenticated := false
+	if rootPassword != "" {
+		result, err := e.runMySQLAdminQuery(ctx, adminUser, adminPassword, adminArgs, "SELECT 1;")
+		adminAuthenticated = err == nil && result == "1"
+	}
+	if !adminAuthenticated {
+		adminUser, adminPassword = "", ""
+		adminArgs = []string{"--protocol=socket", "--user=root"}
+		result, err := e.runMySQLAdminQuery(ctx, adminUser, adminPassword, adminArgs, "SELECT 1;")
+		adminAuthenticated = err == nil && result == "1"
+	}
+	if !adminAuthenticated {
+		return fmt.Errorf("MySQL credential repair failed: unable to authenticate as MySQL root with saved MySQL 8 credentials or verified socket authentication")
+	}
+
+	if err := os.MkdirAll(e.mysqlCredentialDir, 0700); err != nil {
+		return fmt.Errorf("create MySQL credential directory: %w", err)
+	}
+	passwordBytes := make([]byte, 32)
+	if _, err := cryptorand.Read(passwordBytes); err != nil {
+		return fmt.Errorf("generate MySQL credential: %w", err)
+	}
+	sitekitPassword := hex.EncodeToString(passwordBytes)
+	queries := []string{
+		"CREATE USER IF NOT EXISTS 'sitekit'@'localhost' IDENTIFIED WITH caching_sha2_password BY '" + sitekitPassword + "';",
+		"REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'sitekit'@'localhost';",
+		"GRANT " + mysqlAdminPrivileges + " ON *.* TO 'sitekit'@'localhost';",
+		"GRANT " + mysqlDatabasePrivileges + " ON *.* TO 'sitekit'@'localhost' WITH GRANT OPTION;",
+		"ALTER USER 'sitekit'@'localhost' IDENTIFIED WITH caching_sha2_password BY '" + sitekitPassword + "';",
+	}
+	for _, query := range queries {
+		if _, err := e.runMySQLAdminQuery(ctx, adminUser, adminPassword, adminArgs, query); err != nil {
+			return fmt.Errorf("MySQL credential repair failed while updating the sitekit account")
+		}
+	}
+
+	if err := atomicWriteSecret(e.mysqlCredentialDir+"/.mysql8_sitekit", []byte(sitekitPassword)); err != nil {
+		return fmt.Errorf("save MySQL 8 sitekit credential: %w", err)
+	}
+	if err := e.updateAgentConfigWithMySQL(sitekitPassword); err != nil {
+		return fmt.Errorf("save MySQL credentials to agent config: %w", err)
+	}
+	e.mysqlConfig.User = "sitekit"
+	e.mysqlConfig.Password = sitekitPassword
+	return nil
+}
+
+func (e *Executor) runMySQLAdminQuery(ctx context.Context, user, password string, args []string, query string) (string, error) {
+	clientArgs := append([]string{"--batch", "--skip-column-names"}, args...)
+	output, exitCode, err := e.runMySQLProgramWithCredentials(
+		ctx,
+		"mysql",
+		user,
+		password,
+		clientArgs,
+		strings.NewReader(query+"\n"),
+		nil,
+	)
+	if err != nil || exitCode != 0 {
+		return "", fmt.Errorf("MySQL command failed")
+	}
+	return strings.TrimSpace(output), nil
 }
 
 // handleProvisionPostgreSQL installs and configures PostgreSQL
@@ -960,28 +983,71 @@ func (e *Executor) handleProvisionSupervisor(ctx context.Context, payload json.R
 }
 
 // Helper to update agent config with MySQL credentials
-func (e *Executor) updateAgentConfigWithMySQL(password string) {
-	configPath := "/opt/sitekit/agent.yaml"
-	content, err := os.ReadFile(configPath)
+func (e *Executor) addAgentConfigWithMySQLIfMissing(password string) {
+	content, err := os.ReadFile(e.agentConfigPath)
 	if err != nil {
 		return
 	}
-
-	config := string(content)
-
-	// Check if mysql section exists
-	if !strings.Contains(config, "mysql:") {
-		// Add mysql section
-		mysqlConfig := fmt.Sprintf(`
-mysql:
-  host: "localhost"
-  port: 3306
-  user: "sitekit"
-  password: "%s"
-`, password)
-		config += mysqlConfig
-		os.WriteFile(configPath, []byte(config), 0600)
+	var document yaml.Node
+	if yaml.Unmarshal(content, &document) != nil || len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return
 	}
+	root := document.Content[0]
+	for index := 0; index+1 < len(root.Content); index += 2 {
+		if root.Content[index].Value == "mysql" {
+			return
+		}
+	}
+	_ = e.updateAgentConfigWithMySQL(password)
+}
+
+func (e *Executor) updateAgentConfigWithMySQL(password string) error {
+	content, err := os.ReadFile(e.agentConfigPath)
+	if err != nil {
+		return err
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(content, &document); err != nil {
+		return fmt.Errorf("parse agent config")
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return fmt.Errorf("agent config root must be a mapping")
+	}
+
+	root := document.Content[0]
+	var mysqlNode *yaml.Node
+	for index := 0; index+1 < len(root.Content); index += 2 {
+		if root.Content[index].Value == "mysql" {
+			mysqlNode = root.Content[index+1]
+			break
+		}
+	}
+	if mysqlNode == nil || mysqlNode.Kind != yaml.MappingNode {
+		mysqlNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		setYAMLMappingValue(root, "mysql", mysqlNode)
+	}
+	setYAMLMappingValue(mysqlNode, "host", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "localhost"})
+	setYAMLMappingValue(mysqlNode, "port", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "3306"})
+	setYAMLMappingValue(mysqlNode, "user", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "sitekit"})
+	setYAMLMappingValue(mysqlNode, "password", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: password})
+	updated, err := yaml.Marshal(&document)
+	if err != nil {
+		return fmt.Errorf("encode agent config")
+	}
+	return atomicWriteSecret(e.agentConfigPath, updated)
+}
+
+func setYAMLMappingValue(mapping *yaml.Node, key string, value *yaml.Node) {
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		if mapping.Content[index].Value == key {
+			mapping.Content[index+1] = value
+			return
+		}
+	}
+	mapping.Content = append(mapping.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+		value,
+	)
 }
 
 // Helper to update agent config with PostgreSQL credentials

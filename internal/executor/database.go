@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -12,6 +13,38 @@ import (
 var mysqlHostPattern = regexp.MustCompile(`^(?:localhost|%|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)$`)
 
 func (e *Executor) mysqlCredentials() (string, string) {
+	return e.mysqlCredentialsForEngine("")
+}
+
+func (e *Executor) mysqlCredentialsForEngine(engine string) (string, string) {
+	if engine == "mariadb" {
+		for _, credential := range []struct {
+			user string
+			path string
+		}{
+			{"sitekit", filepath.Join(e.mysqlCredentialDir, ".mysql_sitekit")},
+			{"root", filepath.Join(e.mysqlCredentialDir, ".mysql_root")},
+		} {
+			if password := readMySQLCredential(credential.path); password != "" {
+				return credential.user, password
+			}
+		}
+		if e.mysqlConfig.User != "" && e.mysqlConfig.Password != "" {
+			return e.mysqlConfig.User, e.mysqlConfig.Password
+		}
+		return "", ""
+	}
+
+	if engine == "mysql" {
+		if password := readMySQLCredential(filepath.Join(e.mysqlCredentialDir, ".mysql8_sitekit")); password != "" {
+			return "sitekit", password
+		}
+		if e.mysqlConfig.User != "" && e.mysqlConfig.Password != "" {
+			return e.mysqlConfig.User, e.mysqlConfig.Password
+		}
+		return "", ""
+	}
+
 	if e.mysqlConfig.User != "" && e.mysqlConfig.Password != "" {
 		return e.mysqlConfig.User, e.mysqlConfig.Password
 	}
@@ -19,23 +52,35 @@ func (e *Executor) mysqlCredentials() (string, string) {
 	credentialFiles := []struct {
 		user string
 		path string
+	}{}
+	credentialFiles = []struct {
+		user string
+		path string
 	}{
-		{"sitekit", "/opt/sitekit/config/.mysql_sitekit"},
-		{"sitekit", "/opt/sitekit/config/.mysql8_sitekit"},
-		{"root", "/opt/sitekit/config/.mysql_root"},
-		{"root", "/opt/sitekit/config/.mysql8_root"},
+		{"sitekit", filepath.Join(e.mysqlCredentialDir, ".mysql_sitekit")},
+		{"sitekit", filepath.Join(e.mysqlCredentialDir, ".mysql8_sitekit")},
+		{"root", filepath.Join(e.mysqlCredentialDir, ".mysql_root")},
+		{"root", filepath.Join(e.mysqlCredentialDir, ".mysql8_root")},
 	}
 	for _, credential := range credentialFiles {
-		data, err := os.ReadFile(credential.path)
-		if err == nil {
-			password := strings.TrimSpace(string(data))
-			if password != "" {
-				return credential.user, password
-			}
+		if password := readMySQLCredential(credential.path); password != "" {
+			return credential.user, password
 		}
 	}
 	return "", ""
 }
+
+func readMySQLCredential(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+const mysqlDatabasePrivileges = "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE, CREATE VIEW, SHOW VIEW, CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER"
+
+const mysqlAdminPrivileges = "CREATE, DROP, CREATE USER"
 
 func mysqlDefaultsContent(user, password string) (string, error) {
 	escape := func(value string) (string, error) {
@@ -57,10 +102,61 @@ func mysqlDefaultsContent(user, password string) (string, error) {
 }
 
 func mysqlProgram() string {
+	if _, err := os.Stat("/usr/bin/mysql"); err == nil {
+		return "mysql"
+	}
 	if _, err := os.Stat("/usr/bin/mariadb"); err == nil {
 		return "mariadb"
 	}
 	return "mysql"
+}
+
+func mysqlProgramForEngine(engine string) string {
+	if engine == "mariadb" {
+		if _, err := os.Stat("/usr/bin/mariadb"); err == nil {
+			return "mariadb"
+		}
+	}
+	return "mysql"
+}
+
+func atomicWriteSecret(path string, contents []byte) error {
+	directory := filepath.Dir(path)
+	file, err := os.CreateTemp(directory, ".sitekit-secret-*")
+	if err != nil {
+		return fmt.Errorf("create secure temporary file: %w", err)
+	}
+	temporaryPath := file.Name()
+	defer os.Remove(temporaryPath)
+	if err := file.Chmod(0600); err != nil {
+		file.Close()
+		return fmt.Errorf("set secure file mode: %w", err)
+	}
+	if _, err := file.Write(contents); err != nil {
+		file.Close()
+		return fmt.Errorf("write secure file: %w", err)
+	}
+	if os.Geteuid() == 0 {
+		if err := file.Chown(0, 0); err != nil {
+			file.Close()
+			return fmt.Errorf("set root ownership: %w", err)
+		}
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return fmt.Errorf("sync secure file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close secure file: %w", err)
+	}
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return fmt.Errorf("replace secure file: %w", err)
+	}
+	if directoryHandle, err := os.Open(directory); err == nil {
+		defer directoryHandle.Close()
+		_ = directoryHandle.Sync()
+	}
+	return nil
 }
 
 func (e *Executor) runMySQLProgram(ctx context.Context, program string, args []string, stdin io.Reader, stdout io.Writer) (string, int, error) {
