@@ -68,6 +68,39 @@ func TestForcedMySQLRepairDoesNotChangeFilesWhenRootAuthFails(t *testing.T) {
 	}
 }
 
+func TestFailedMySQLGrantPreservesExistingSitekitCredential(t *testing.T) {
+	executor, credentialDir, sqlLog := newFakeMySQLExecutor(t)
+	rootPath := filepath.Join(credentialDir, ".mysql8_root")
+	sitekitPath := filepath.Join(credentialDir, ".mysql8_sitekit")
+	if err := os.WriteFile(rootPath, []byte("saved-root"), 0600); err != nil {
+		t.Fatal("write root credential")
+	}
+	if err := os.WriteFile(sitekitPath, []byte("existing-sitekit"), 0600); err != nil {
+		t.Fatal("write sitekit credential")
+	}
+	configBefore, err := os.ReadFile(executor.agentConfigPath)
+	if err != nil {
+		t.Fatal("read initial config")
+	}
+	t.Setenv("MYSQL_TEST_FAIL_GRANT", "1")
+
+	result := executor.handleProvisionMySQL(context.Background(), json.RawMessage(`{"force":true}`))
+	if result.Success {
+		t.Fatal("repair succeeded after a grant failed")
+	}
+	if got := readTestFile(t, sitekitPath); got != "existing-sitekit" {
+		t.Fatal("sitekit credential changed after failed grant")
+	}
+	configAfter, err := os.ReadFile(executor.agentConfigPath)
+	if err != nil || string(configAfter) != string(configBefore) {
+		t.Fatal("agent config changed after failed grant")
+	}
+	sql := readTestFile(t, sqlLog)
+	if strings.Contains(sql, "REVOKE ALL PRIVILEGES") {
+		t.Fatal("failed grant revoked existing sitekit privileges")
+	}
+}
+
 func TestSuccessfulForcedMySQLRepairIsNonDestructiveAndSecure(t *testing.T) {
 	executor, credentialDir, sqlLog := newFakeMySQLExecutor(t)
 	rootPath := filepath.Join(credentialDir, ".mysql8_root")
@@ -100,7 +133,6 @@ func TestSuccessfulForcedMySQLRepairIsNonDestructiveAndSecure(t *testing.T) {
 	sql := readTestFile(t, sqlLog)
 	for _, expected := range []string{
 		"IDENTIFIED WITH caching_sha2_password",
-		"REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'sitekit'@'localhost'",
 		"GRANT " + mysqlAdminPrivileges + " ON *.*",
 		"GRANT " + mysqlDatabasePrivileges + " ON *.*",
 	} {
@@ -108,13 +140,16 @@ func TestSuccessfulForcedMySQLRepairIsNonDestructiveAndSecure(t *testing.T) {
 			t.Fatalf("repair SQL is missing required statement: %s", expected)
 		}
 	}
+	if strings.Contains(sql, "REVOKE ALL PRIVILEGES") {
+		t.Fatal("repair SQL revoked existing sitekit privileges")
+	}
 	for _, forbidden := range []string{"GRANT ALL PRIVILEGES", "DROP DATABASE", "DELETE FROM mysql.user", "ALTER USER 'root'"} {
 		if strings.Contains(sql, forbidden) {
 			t.Fatalf("repair SQL contains a destructive or over-privileged operation: %s", forbidden)
 		}
 	}
-	if strings.Count(strings.TrimSpace(sql), "\n") != 4 {
-		t.Fatal("not all five account SQL commands were executed separately")
+	if strings.Count(strings.TrimSpace(sql), "\n") != 3 {
+		t.Fatal("not all four account SQL commands were executed separately")
 	}
 	assertSecretFileMode(t, sitekitPath)
 	assertSecretFileMode(t, executor.agentConfigPath)
@@ -210,6 +245,9 @@ for arg in "$@"; do
   esac
 done
 query=$(cat)
+if [ "${MYSQL_TEST_FAIL_GRANT:-}" = "1" ] && printf '%s' "$query" | grep -q 'WITH GRANT OPTION'; then
+  exit 1
+fi
 if [ -n "$defaults" ]; then
   if grep -q '^user="root"$' "$defaults" && [ "${MYSQL_TEST_REJECT_ROOT:-}" = "1" ]; then
     exit 1

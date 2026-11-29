@@ -670,7 +670,6 @@ func (e *Executor) repairMySQLCredentials(ctx context.Context) error {
 	sitekitPassword := hex.EncodeToString(passwordBytes)
 	queries := []string{
 		"CREATE USER IF NOT EXISTS 'sitekit'@'localhost' IDENTIFIED WITH caching_sha2_password BY '" + sitekitPassword + "';",
-		"REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'sitekit'@'localhost';",
 		"GRANT " + mysqlAdminPrivileges + " ON *.* TO 'sitekit'@'localhost';",
 		"GRANT " + mysqlDatabasePrivileges + " ON *.* TO 'sitekit'@'localhost' WITH GRANT OPTION;",
 		"ALTER USER 'sitekit'@'localhost' IDENTIFIED WITH caching_sha2_password BY '" + sitekitPassword + "';",
