@@ -572,8 +572,10 @@ func (e *Executor) handleProvisionMySQL(ctx context.Context, payload json.RawMes
 
 	if mysqlInstalled {
 		output.WriteString("MySQL is already installed\n")
-		_, sitekitCredentialErr := os.Stat(e.mysqlCredentialDir + "/.mysql8_sitekit")
-if p.Force || readMySQLCredential(e.mysqlCredentialDir+"/.mysql8_sitekit") == "" {
+		pendingRepairPath := e.mysqlCredentialDir + "/.mysql8_repair_pending"
+		_, pendingRepairErr := os.Stat(pendingRepairPath)
+		repairPending := pendingRepairErr == nil || !os.IsNotExist(pendingRepairErr)
+		if p.Force || readMySQLCredential(e.mysqlCredentialDir+"/.mysql8_sitekit") == "" || repairPending {
 			if !e.isServiceActive(ctx, "mysql") {
 				return comm.JobResult{Success: false, Output: output.String(), Error: "MySQL is installed but not active; start MySQL before repairing credentials"}
 			}
@@ -668,6 +670,10 @@ func (e *Executor) repairMySQLCredentials(ctx context.Context) error {
 		return fmt.Errorf("generate MySQL credential: %w", err)
 	}
 	sitekitPassword := hex.EncodeToString(passwordBytes)
+	pendingRepairPath := e.mysqlCredentialDir + "/.mysql8_repair_pending"
+	if err := atomicWriteSecret(pendingRepairPath, []byte("pending")); err != nil {
+		return fmt.Errorf("mark MySQL credential repair as pending: %w", err)
+	}
 	queries := []string{
 		"CREATE USER IF NOT EXISTS 'sitekit'@'localhost' IDENTIFIED WITH caching_sha2_password BY '" + sitekitPassword + "';",
 		"GRANT " + mysqlAdminPrivileges + " ON *.* TO 'sitekit'@'localhost';",
@@ -685,6 +691,9 @@ func (e *Executor) repairMySQLCredentials(ctx context.Context) error {
 	}
 	if err := e.updateAgentConfigWithMySQL(sitekitPassword); err != nil {
 		return fmt.Errorf("save MySQL credentials to agent config: %w", err)
+	}
+	if err := os.Remove(pendingRepairPath); err != nil {
+		return fmt.Errorf("clear MySQL credential repair marker: %w", err)
 	}
 	e.mysqlConfig.User = "sitekit"
 	e.mysqlConfig.Password = sitekitPassword

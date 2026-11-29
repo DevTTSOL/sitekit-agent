@@ -155,6 +155,49 @@ func TestSuccessfulForcedMySQLRepairIsNonDestructiveAndSecure(t *testing.T) {
 	assertSecretFileMode(t, executor.agentConfigPath)
 }
 
+func TestMySQLRepairRetriesWhenConfigPersistencePreviouslyFailed(t *testing.T) {
+	executor, credentialDir, _ := newFakeMySQLExecutor(t)
+	if err := os.WriteFile(filepath.Join(credentialDir, ".mysql8_root"), []byte("root-secret"), 0600); err != nil {
+		t.Fatal("write root credential")
+	}
+	if err := os.Remove(executor.agentConfigPath); err != nil {
+		t.Fatal("remove agent config")
+	}
+	if err := os.Mkdir(executor.agentConfigPath, 0700); err != nil {
+		t.Fatal("block agent config persistence")
+	}
+
+	failedResult := executor.handleProvisionMySQL(context.Background(), json.RawMessage(`{"force":true}`))
+	if failedResult.Success {
+		t.Fatal("repair succeeded when agent config could not be updated")
+	}
+	pendingRepairPath := filepath.Join(credentialDir, ".mysql8_repair_pending")
+	if _, err := os.Stat(pendingRepairPath); err != nil {
+		t.Fatal("failed repair was not marked as pending")
+	}
+	if _, err := os.Stat(filepath.Join(credentialDir, ".mysql8_sitekit")); err != nil {
+		t.Fatal("database credential was not persisted before config failure")
+	}
+
+	if err := os.Remove(executor.agentConfigPath); err != nil {
+		t.Fatal("remove blocking directory")
+	}
+	config := "agent_token: test-token\nsaas_url: https://example.test\nmysql:\n  host: localhost\n  port: 3306\n  user: sitekit\n  password: stale-config-password\n"
+	if err := os.WriteFile(executor.agentConfigPath, []byte(config), 0600); err != nil {
+		t.Fatal("restore agent config")
+	}
+	retryResult := executor.handleProvisionMySQL(context.Background(), json.RawMessage(`{}`))
+	if !retryResult.Success {
+		t.Fatalf("pending repair was not retried: %s", retryResult.Error)
+	}
+	if _, err := os.Stat(pendingRepairPath); !os.IsNotExist(err) {
+		t.Fatal("successful retry did not clear the pending marker")
+	}
+	if !strings.Contains(readTestFile(t, executor.agentConfigPath), "password: "+readTestFile(t, filepath.Join(credentialDir, ".mysql8_sitekit"))) {
+		t.Fatal("successful retry did not synchronize the agent config")
+	}
+}
+
 func TestMySQLConnectionAfterRepairUsesMySQL8Credentials(t *testing.T) {
 	executor, credentialDir, _ := newFakeMySQLExecutor(t)
 	if err := os.WriteFile(filepath.Join(credentialDir, ".mysql8_root"), []byte("root-secret"), 0600); err != nil {
