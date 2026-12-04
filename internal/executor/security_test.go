@@ -56,6 +56,38 @@ func TestConfinedRootRejectsSymlinkEscape(t *testing.T) {
 	}
 }
 
+func TestWriteRootFileAsOwner(t *testing.T) {
+	base := t.TempDir()
+	if err := os.Mkdir(filepath.Join(base, "shared"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	root, _, err := openRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	content := []byte("APP_KEY=base64:example\n")
+	if err := writeRootFileAsOwner(root, filepath.Join("shared", ".env"), content, 0600, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatalf("writeRootFileAsOwner returned an error: %v", err)
+	}
+
+	info, err := root.Stat(filepath.Join("shared", ".env"))
+	if err != nil {
+		t.Fatalf("failed to stat shared environment file: %v", err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("shared environment file mode = %04o, want 0600", info.Mode().Perm())
+	}
+	got, err := root.ReadFile(filepath.Join("shared", ".env"))
+	if err != nil {
+		t.Fatalf("failed to read shared environment file: %v", err)
+	}
+	if string(got) != string(content) {
+		t.Fatalf("shared environment content = %q, want %q", got, content)
+	}
+}
+
 func TestMigrateDeploymentSymlinks(t *testing.T) {
 	appPath := t.TempDir()
 	releasePath := filepath.Join(appPath, "releases", "legacy")

@@ -2,12 +2,26 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestDeployPayloadParsesEnvironmentContent(t *testing.T) {
+	const expected = "APP_KEY=base64:example\n"
+	payload := []byte(`{"env_content":"APP_KEY=base64:example\n"}`)
+
+	var parsed deployPayload
+	if err := json.Unmarshal(payload, &parsed); err != nil {
+		t.Fatalf("failed to parse deploy payload: %v", err)
+	}
+	if parsed.EnvContent != expected {
+		t.Fatalf("EnvContent = %q, want %q", parsed.EnvContent, expected)
+	}
+}
 
 func TestTailLines(t *testing.T) {
 	tests := []struct {

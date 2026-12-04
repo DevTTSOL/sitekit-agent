@@ -308,6 +308,26 @@ func writeUserFile(username, path string, content []byte, mode os.FileMode) erro
 	return file.Close()
 }
 
+func writeRootFileAsOwner(root *os.Root, relativePath string, content []byte, mode os.FileMode, uid, gid int) error {
+	file, err := root.OpenFile(relativePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(content); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Chown(uid, gid); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Chmod(mode); err != nil {
+		file.Close()
+		return err
+	}
+	return file.Close()
+}
+
 func createUserTempFile(username, directory, prefix string, mode os.FileMode) (*os.File, string, error) {
 	root, realHome, relativeDirectory, err := openUserPath(username, directory)
 	if err != nil {

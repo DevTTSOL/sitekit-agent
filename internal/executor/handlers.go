@@ -1439,30 +1439,31 @@ func (e *Executor) handleCleanupReleases(ctx context.Context, payload json.RawMe
 
 // Deployment handler
 
+type deployPayload struct {
+	DeploymentID      string   `json:"deployment_id"`
+	AppPath           string   `json:"app_path"`
+	Username          string   `json:"username"`
+	Repository        string   `json:"repository"`
+	Branch            string   `json:"branch"`
+	CommitHash        string   `json:"commit_hash"`
+	SSHUrl            string   `json:"ssh_url"`
+	DeployKey         string   `json:"deploy_key"`
+	SSHKnownHosts     string   `json:"ssh_known_hosts"`
+	SharedFiles       []string `json:"shared_files"`
+	SharedDirectories []string `json:"shared_directories"`
+	BuildScript       string   `json:"build_script"`
+	EnvContent        string   `json:"env_content"`
+	PHPVersion        string   `json:"php_version"`
+	AppType           string   `json:"app_type"`
+	NodeVersion       string   `json:"node_version"`
+	PackageManager    string   `json:"package_manager"`
+	CacheNodeModules  bool     `json:"cache_node_modules"`
+	PreDeployScript   string   `json:"pre_deploy_script"`
+	PostDeployScript  string   `json:"post_deploy_script"`
+}
+
 func (e *Executor) handleDeploy(ctx context.Context, payload json.RawMessage) comm.JobResult {
-	var p struct {
-		DeploymentID      string   `json:"deployment_id"`
-		AppPath           string   `json:"app_path"`
-		Username          string   `json:"username"`
-		Repository        string   `json:"repository"`
-		Branch            string   `json:"branch"`
-		CommitHash        string   `json:"commit_hash"`
-		SSHUrl            string   `json:"ssh_url"`
-		DeployKey         string   `json:"deploy_key"`
-		SSHKnownHosts     string   `json:"ssh_known_hosts"`
-		SharedFiles       []string `json:"shared_files"`
-		SharedDirectories []string `json:"shared_directories"`
-		BuildScript       string   `json:"build_script"`
-		PHPVersion        string   `json:"php_version"`
-		// Node.js specific fields
-		AppType          string `json:"app_type"` // php, nodejs, static
-		NodeVersion      string `json:"node_version"`
-		PackageManager   string `json:"package_manager"`    // npm, yarn, pnpm
-		CacheNodeModules bool   `json:"cache_node_modules"` // Share node_modules across deploys
-		// Deploy hooks
-		PreDeployScript  string `json:"pre_deploy_script"`
-		PostDeployScript string `json:"post_deploy_script"`
-	}
+	var p deployPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return comm.JobResult{Success: false, Error: err.Error()}
 	}
@@ -1642,6 +1643,23 @@ func (e *Executor) handleDeploy(ctx context.Context, payload json.RawMessage) co
 		} else {
 			output.WriteString(fmt.Sprintf("Linked shared directory: %s\n", dir))
 		}
+	}
+
+	if p.EnvContent != "" {
+		sharedEnvPath := filepath.Join(sharedDir, ".env")
+		envRoot, _, relativeEnvPath, err := openUserPath(p.Username, sharedEnvPath)
+		if err != nil {
+			return comm.JobResult{Success: false, Output: output.String(), Error: "Failed to open shared environment file: " + err.Error()}
+		}
+		writeErr := writeRootFileAsOwner(envRoot, relativeEnvPath, []byte(p.EnvContent), 0600, uid, gid)
+		closeErr := envRoot.Close()
+		if writeErr != nil {
+			return comm.JobResult{Success: false, Output: output.String(), Error: "Failed to write shared environment file: " + writeErr.Error()}
+		}
+		if closeErr != nil {
+			return comm.JobResult{Success: false, Output: output.String(), Error: "Failed to close shared environment file: " + closeErr.Error()}
+		}
+		output.WriteString("Updated shared environment file\n")
 	}
 
 	// Setup shared files (copy from release to shared on first deploy, then symlink)
