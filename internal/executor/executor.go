@@ -249,6 +249,9 @@ func (e *Executor) RegisterHandlers() {
 	e.Register("list_directory", e.handleListDirectory)
 	e.Register("read_file", e.handleReadFile)
 	e.Register("write_file", e.handleWriteFile)
+	e.Register("read_service_config", e.handleReadServiceConfig)
+	e.Register("write_service_config", e.handleWriteServiceConfig)
+	e.Register("read_webapp_php_fpm_settings", e.handleReadWebAppPhpFpmSettings)
 	e.Register("delete_file", e.handleDeleteFile)
 	e.Register("create_directory", e.handleCreateDirectory)
 	e.Register("rename_file", e.handleRenameFile)
@@ -258,8 +261,10 @@ func (e *Executor) RegisterHandlers() {
 	// Log Viewer
 	e.Register("list_logs", e.handleListLogs)
 	e.Register("tail_log", e.handleTailLog)
+	e.Register("tail_system_log", e.handleTailSystemLog)
 	e.Register("search_log", e.handleSearchLog)
 	e.Register("clear_log", e.handleClearLog)
+	e.Register("clear_system_log", e.handleClearSystemLog)
 	e.Register("download_log", e.handleDownloadLog)
 
 	// Generic command (use with caution)

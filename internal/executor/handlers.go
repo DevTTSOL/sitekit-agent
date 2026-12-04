@@ -3375,6 +3375,162 @@ func (e *Executor) handleClearLog(ctx context.Context, payload json.RawMessage) 
 	}
 }
 
+func (e *Executor) handleReadServiceConfig(ctx context.Context, payload json.RawMessage) comm.JobResult {
+	var p struct {
+		ServiceType string `json:"service_type"`
+		Version     string `json:"version"`
+		Path        string `json:"path"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	if !allowedServiceConfigPath(p.ServiceType, p.Version, p.Path) {
+		return comm.JobResult{Success: false, Error: "service config path is not allowed"}
+	}
+
+	content, err := readRestrictedSystemFile("/etc", p.Path)
+	if err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+
+	return comm.JobResult{Success: true, Output: content}
+}
+
+func (e *Executor) handleWriteServiceConfig(ctx context.Context, payload json.RawMessage) comm.JobResult {
+	var p struct {
+		ServiceType string `json:"service_type"`
+		Version     string `json:"version"`
+		Path        string `json:"path"`
+		Content     string `json:"content"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	if !allowedServiceConfigPath(p.ServiceType, p.Version, p.Path) {
+		return comm.JobResult{Success: false, Error: "service config path is not allowed"}
+	}
+
+	root, relative, err := openRestrictedSystemPath("/etc", p.Path)
+	if err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	defer root.Close()
+
+	file, err := openRegularFile(func() (*os.File, error) {
+		return root.OpenFile(relative, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	})
+	if err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	if err := file.Truncate(0); err != nil {
+		file.Close()
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	if _, err := io.WriteString(file, p.Content); err != nil {
+		file.Close()
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	if err := file.Close(); err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+
+	log.Info().Str("path", p.Path).Msg("Service config written")
+	return comm.JobResult{Success: true, Output: fmt.Sprintf("Configuration written: %s", p.Path)}
+}
+
+func (e *Executor) handleReadWebAppPhpFpmSettings(ctx context.Context, payload json.RawMessage) comm.JobResult {
+	var p struct {
+		WebAppID   string `json:"web_app_id"`
+		PHPVersion string `json:"php_version"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	path, err := webAppPhpFpmPoolPath(p.PHPVersion, p.WebAppID)
+	if err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+
+	configuration, err := readRestrictedSystemFile("/etc", path)
+	if err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+
+	return comm.JobResult{Success: true, Output: filterPhpFpmSettings(configuration)}
+}
+
+func (e *Executor) handleTailSystemLog(ctx context.Context, payload json.RawMessage) comm.JobResult {
+	var p struct {
+		Path  string `json:"path"`
+		Lines int    `json:"lines"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	if !allowedSystemLogPath(p.Path) {
+		return comm.JobResult{Success: false, Error: "system log path is not allowed"}
+	}
+
+	root, relative, err := openRestrictedSystemPath("/var/log", p.Path)
+	if err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	defer root.Close()
+
+	file, err := openRegularFile(func() (*os.File, error) {
+		return root.OpenFile(relative, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	})
+	if err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	defer file.Close()
+
+	lines := p.Lines
+	if lines <= 0 {
+		lines = 100
+	}
+	if lines > 1000 {
+		lines = 1000
+	}
+	output, err := tailLines(ctx, file, lines)
+	return comm.JobResult{Success: err == nil, Output: output, Error: errToString(err)}
+}
+
+func (e *Executor) handleClearSystemLog(ctx context.Context, payload json.RawMessage) comm.JobResult {
+	var p struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	if !allowedSystemLogPath(p.Path) {
+		return comm.JobResult{Success: false, Error: "system log path is not allowed"}
+	}
+
+	root, relative, err := openRestrictedSystemPath("/var/log", p.Path)
+	if err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	defer root.Close()
+
+	file, err := openRegularFile(func() (*os.File, error) {
+		return root.OpenFile(relative, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	})
+	if err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	if err := file.Truncate(0); err != nil {
+		file.Close()
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+	if err := file.Close(); err != nil {
+		return comm.JobResult{Success: false, Error: err.Error()}
+	}
+
+	log.Info().Str("path", p.Path).Msg("System log cleared")
+	return comm.JobResult{Success: true, Output: fmt.Sprintf("Log file cleared: %s", p.Path)}
+}
+
 func (e *Executor) handleDownloadLog(ctx context.Context, payload json.RawMessage) comm.JobResult {
 	var p struct {
 		Username   string `json:"username"`
