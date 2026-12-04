@@ -1439,6 +1439,10 @@ func (e *Executor) handleCleanupReleases(ctx context.Context, payload json.RawMe
 
 // Deployment handler
 
+func setReleaseDirectoryPermissions(path string) error {
+	return os.Chmod(path, 0755)
+}
+
 type deployPayload struct {
 	DeploymentID      string   `json:"deployment_id"`
 	AppPath           string   `json:"app_path"`
@@ -1594,6 +1598,9 @@ func (e *Executor) handleDeploy(ctx context.Context, payload json.RawMessage) co
 	if filepath.Dir(releaseDir) != filepath.Clean(releasesDir) ||
 		!strings.HasPrefix(filepath.Base(releaseDir), releaseName+"-") {
 		return comm.JobResult{Success: false, Output: output.String(), Error: "Failed to stage release: invalid staging directory"}
+	}
+	if err := setReleaseDirectoryPermissions(releaseDir); err != nil {
+		return comm.JobResult{Success: false, Output: output.String(), Error: "Failed to set release directory permissions: " + err.Error()}
 	}
 	activated := false
 	defer func() {

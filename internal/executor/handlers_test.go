@@ -23,6 +23,25 @@ func TestDeployPayloadParsesEnvironmentContent(t *testing.T) {
 	}
 }
 
+func TestSetReleaseDirectoryPermissions(t *testing.T) {
+	releaseDir, err := os.MkdirTemp(t.TempDir(), "release-")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := setReleaseDirectoryPermissions(releaseDir); err != nil {
+		t.Fatalf("setReleaseDirectoryPermissions returned an error: %v", err)
+	}
+
+	info, err := os.Stat(releaseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0755 {
+		t.Fatalf("release directory permissions = %04o, want 0755", got)
+	}
+}
+
 func TestTailLines(t *testing.T) {
 	tests := []struct {
 		name     string
