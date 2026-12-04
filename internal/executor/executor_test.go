@@ -68,6 +68,8 @@ func TestDeployRejectsPlaceholderCommitHash(t *testing.T) {
 	for _, payload := range []string{
 		`{"commit_hash":"pending"}`,
 		`{"commit_hash":"manual-20261203213714"}`,
+		`{"commit_hash":"0000000000000000000000000000000000000000"}`,
+		`{"commit_hash":"0000000000000000000000000000000000000000000000000000000000000000"}`,
 	} {
 		result := exec.Execute(context.Background(), "deploy", json.RawMessage(payload))
 		if result.Success {
