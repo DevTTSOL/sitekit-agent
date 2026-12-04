@@ -55,6 +55,31 @@ func TestExecutorUnknownJob(t *testing.T) {
 	if result.Error != "unknown job type: unknown_job" {
 		t.Errorf("Unexpected error: %s", result.Error)
 	}
+	if result.ExitCode != -1 {
+		t.Errorf("Failure without a process exit code should use -1, got %d", result.ExitCode)
+	}
+}
+
+func TestDeployRejectsPlaceholderCommitHash(t *testing.T) {
+	mysqlCfg, pgCfg := testDatabaseConfig()
+	exec := NewExecutor(5*time.Second, mysqlCfg, pgCfg)
+	exec.RegisterHandlers()
+
+	for _, payload := range []string{
+		`{"commit_hash":"pending"}`,
+		`{"commit_hash":"manual-20261203213714"}`,
+	} {
+		result := exec.Execute(context.Background(), "deploy", json.RawMessage(payload))
+		if result.Success {
+			t.Errorf("deploy should reject placeholder commit hash: %s", payload)
+		}
+		if result.ExitCode != -1 {
+			t.Errorf("deploy failure should use exit code -1, got %d", result.ExitCode)
+		}
+		if result.Error != "commit_hash must be a full SHA-1 or SHA-256 commit hash" {
+			t.Errorf("unexpected deploy error: %s", result.Error)
+		}
+	}
 }
 
 func TestExecutorRunCommand(t *testing.T) {
