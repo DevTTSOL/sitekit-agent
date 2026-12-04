@@ -65,12 +65,18 @@ func (e *Executor) Execute(ctx context.Context, jobType string, payload json.Raw
 	handler, ok := e.handlers[jobType]
 	if !ok {
 		return comm.JobResult{
-			Success: false,
-			Error:   fmt.Sprintf("unknown job type: %s", jobType),
+			Success:  false,
+			Error:    fmt.Sprintf("unknown job type: %s", jobType),
+			ExitCode: -1,
 		}
 	}
 
-	return handler(ctx, payload)
+	result := handler(ctx, payload)
+	if !result.Success && result.ExitCode == 0 {
+		result.ExitCode = -1
+	}
+
+	return result
 }
 
 // RunCommand executes a command with timeout and proper process group handling
