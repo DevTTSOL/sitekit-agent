@@ -948,6 +948,11 @@ func (e *Executor) handleIssueSSL(ctx context.Context, payload json.RawMessage) 
 
 	output, exitCode, err := e.RunCommandWithExitCode(ctx, "certbot", args...)
 
+	if err != nil && strings.Contains(output, "You can set this with the --expand flag") {
+		args = append(args, "--expand")
+		output, exitCode, err = e.RunCommandWithExitCode(ctx, "certbot", args...)
+	}
+
 	if err != nil {
 		// Try to get more detailed error from certbot log
 		detailedError := e.getCertbotError(output)

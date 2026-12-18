@@ -23,6 +23,90 @@ func TestDeployPayloadParsesEnvironmentContent(t *testing.T) {
 	}
 }
 
+func TestHandleIssueSSLExpandsExistingCertificateWhenCertbotRequiresIt(t *testing.T) {
+	argsLog := writeFakeCertbot(t, `#!/bin/sh
+printf '%s\n' "$*" >> "$CERTBOT_ARGS_LOG"
+case " $* " in
+  *" --expand "*)
+    printf 'Certificate expanded\n'
+    exit 0
+    ;;
+  *)
+    printf 'You have an existing certificate that contains a portion of the domains you requested. You can set this with the --expand flag.\n' >&2
+    exit 1
+    ;;
+esac
+`)
+
+	executor := NewExecutor(5*time.Second, DatabaseConfig{}, DatabaseConfig{})
+	result := executor.handleIssueSSL(context.Background(), json.RawMessage(
+		`{"domains":["example.com","www.example.com"],"email":"ops@example.com","webroot":"/tmp"}`,
+	))
+	if !result.Success {
+		t.Fatalf("handleIssueSSL failed: %s", result.Error)
+	}
+
+	got, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read certbot args log: %v", err)
+	}
+	invocations := strings.Split(strings.TrimSpace(string(got)), "\n")
+	if len(invocations) != 2 {
+		t.Fatalf("certbot invocations = %d, want 2", len(invocations))
+	}
+	if strings.Contains(invocations[0], "--expand") {
+		t.Fatal("initial certbot invocation unexpectedly used --expand")
+	}
+	if !strings.Contains(invocations[1], "--expand") {
+		t.Fatal("retry certbot invocation did not use --expand")
+	}
+}
+
+func TestHandleIssueSSLDoesNotExpandWhenInitialIssuanceSucceeds(t *testing.T) {
+	argsLog := writeFakeCertbot(t, `#!/bin/sh
+printf '%s\n' "$*" >> "$CERTBOT_ARGS_LOG"
+printf 'Certificate issued\n'
+`)
+
+	executor := NewExecutor(5*time.Second, DatabaseConfig{}, DatabaseConfig{})
+	result := executor.handleIssueSSL(context.Background(), json.RawMessage(
+		`{"domains":["example.com","www.example.com"],"email":"ops@example.com","webroot":"/tmp"}`,
+	))
+	if !result.Success {
+		t.Fatalf("handleIssueSSL failed: %s", result.Error)
+	}
+
+	got, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatalf("read certbot args log: %v", err)
+	}
+	invocations := strings.Split(strings.TrimSpace(string(got)), "\n")
+	if len(invocations) != 1 {
+		t.Fatalf("certbot invocations = %d, want 1", len(invocations))
+	}
+	if strings.Contains(invocations[0], "--expand") {
+		t.Fatal("initial certificate issuance unexpectedly used --expand")
+	}
+}
+
+func writeFakeCertbot(t *testing.T, script string) string {
+	t.Helper()
+
+	binDir := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(binDir, 0700); err != nil {
+		t.Fatalf("create fake certbot directory: %v", err)
+	}
+	argsLog := filepath.Join(t.TempDir(), "certbot-args")
+	if err := os.WriteFile(filepath.Join(binDir, "certbot"), []byte(script), 0700); err != nil {
+		t.Fatalf("write fake certbot: %v", err)
+	}
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CERTBOT_ARGS_LOG", argsLog)
+
+	return argsLog
+}
+
 func TestSetReleaseDirectoryPermissions(t *testing.T) {
 	releaseDir, err := os.MkdirTemp(t.TempDir(), "release-")
 	if err != nil {
