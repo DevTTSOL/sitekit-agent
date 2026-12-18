@@ -45,6 +45,39 @@ The installer downloads into a root-owned temporary directory, verifies the
 binary before installation, and keeps both `/opt/sitekit` and the systemd
 service file root-owned.
 
+## Updating an Existing Installation
+
+Publishing a release does not update servers automatically. An installed server
+continues running its current `/opt/sitekit/sentinel` binary until you update
+it. To update a server, SSH into it and run the installer from a verified
+checkout, using the exact release tag and the trusted SHA-256 checksum for that
+server's architecture:
+
+```bash
+VERSION=v0.1.1
+EXPECTED_SHA256=the-trusted-checksum-for-this-server-architecture
+
+sudo env \
+  AGENT_VERSION="$VERSION" \
+  AGENT_SHA256="$EXPECTED_SHA256" \
+  FORCE_UPDATE=1 \
+  ./scripts/install.sh \
+  "your-existing-agent-token" \
+  "https://your-sitekit-instance.com" \
+  "your-existing-server-id"
+```
+
+Use the existing `agent_token`, `saas_url`, and `server_id` values from
+`/opt/sitekit/agent.yaml`. The installer detects the server architecture,
+downloads the matching release binary, verifies its checksum, and restarts
+`sitekit-agent.service`. `FORCE_UPDATE=1` is required: without it, the
+installer skips downloading when `/opt/sitekit/sentinel` already exists.
+
+The installer also rewrites `agent.yaml` with its standard settings and
+reapplies its UFW firewall rules. Back up and review any custom agent settings
+or firewall rules before running it. For a host with custom configuration,
+replace only the verified binary and restart `sitekit-agent.service` instead.
+
 ## Building from Source
 
 ```bash
