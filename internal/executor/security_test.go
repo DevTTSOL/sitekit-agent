@@ -342,6 +342,33 @@ func TestComposerSSHEnvironmentIsEmptyWithoutWrapper(t *testing.T) {
 	}
 }
 
+func TestComposerSSHEnvironmentExecutesQuotedWrapperOnce(t *testing.T) {
+	tempDir := t.TempDir()
+	wrapperPath := filepath.Join(tempDir, "ssh wrapper")
+	argsLog := filepath.Join(tempDir, "ssh-args")
+	wrapper := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SSH_ARGS_LOG\"\n"
+	if err := os.WriteFile(wrapperPath, []byte(wrapper), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	environment := composerSSHEnvironment(shellQuote(wrapperPath))
+	command := strings.TrimPrefix(environment[0], "GIT_SSH_COMMAND=") + ` "$@"`
+	cmd := exec.Command("sh", "-c", command, "sh", "git@github.com", "git-upload-pack 'lteran9/bingapi.git '")
+	cmd.Env = append(os.Environ(), "SSH_ARGS_LOG="+argsLog)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("SSH command failed: %v: %s", err, output)
+	}
+
+	got, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "git@github.com\ngit-upload-pack 'lteran9/bingapi.git '\n"
+	if string(got) != want {
+		t.Fatalf("SSH wrapper arguments = %q, want %q", got, want)
+	}
+}
+
 func TestMySQLDefaultsQuoteCredentialsAndRejectNewlines(t *testing.T) {
 	defaults, err := mysqlDefaultsContent(`sitekit`, `pass"\line`)
 	if err != nil {

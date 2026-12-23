@@ -543,10 +543,10 @@ func composerSSHWrapper(keys []composerSSHKey, knownHostsPath string) (string, e
 	return script.String(), nil
 }
 
-func composerSSHEnvironment(wrapperPath string) []string {
-	if wrapperPath == "" {
+func composerSSHEnvironment(command string) []string {
+	if command == "" {
 		return nil
 	}
 
-	return []string{"GIT_SSH_COMMAND=" + shellQuote(wrapperPath)}
+	return []string{"GIT_SSH_COMMAND=" + command}
 }
