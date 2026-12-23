@@ -308,6 +308,38 @@ func writeUserFile(username, path string, content []byte, mode os.FileMode) erro
 	return file.Close()
 }
 
+func stageSSHFile(content []byte, prefix string, uid, gid int) (string, error) {
+	file, err := os.CreateTemp("", prefix)
+	if err != nil {
+		return "", err
+	}
+
+	path := file.Name()
+	cleanup := func() {
+		file.Close()
+		os.Remove(path)
+	}
+
+	if _, err := file.Write(content); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := file.Chown(uid, gid); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := file.Chmod(0600); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := file.Close(); err != nil {
+		os.Remove(path)
+		return "", err
+	}
+
+	return path, nil
+}
+
 func writeRootFileAsOwner(root *os.Root, relativePath string, content []byte, mode os.FileMode, uid, gid int) error {
 	file, err := root.OpenFile(relativePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
@@ -436,17 +468,37 @@ func shellQuote(value string) string {
 }
 
 func sshCommand(keyPath, knownHostsPath string) string {
+	var keyPaths []string
+	if keyPath != "" {
+		keyPaths = append(keyPaths, keyPath)
+	}
+
+	return sshCommandWithKeys(keyPaths, knownHostsPath)
+}
+
+func sshCommandWithKeys(keyPaths []string, knownHostsPath string) string {
 	parts := []string{
 		"ssh",
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "UserKnownHostsFile=" + knownHostsPath,
 	}
-	if keyPath != "" {
-		parts = append(parts, "-o", "IdentitiesOnly=yes", "-i", keyPath)
+	if len(keyPaths) > 0 {
+		parts = append(parts, "-o", "IdentitiesOnly=yes")
+		for _, keyPath := range keyPaths {
+			parts = append(parts, "-i", keyPath)
+		}
 	}
 	for index := range parts {
 		parts[index] = shellQuote(parts[index])
 	}
 	return strings.Join(parts, " ")
+}
+
+func composerSSHEnvironment(keyPaths []string, knownHostsPath string) []string {
+	if len(keyPaths) == 0 {
+		return nil
+	}
+
+	return []string{"GIT_SSH_COMMAND=" + sshCommandWithKeys(keyPaths, knownHostsPath)}
 }

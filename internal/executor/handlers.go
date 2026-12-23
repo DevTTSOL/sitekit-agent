@@ -1449,26 +1449,27 @@ func setReleaseDirectoryPermissions(path string) error {
 }
 
 type deployPayload struct {
-	DeploymentID      string   `json:"deployment_id"`
-	AppPath           string   `json:"app_path"`
-	Username          string   `json:"username"`
-	Repository        string   `json:"repository"`
-	Branch            string   `json:"branch"`
-	CommitHash        string   `json:"commit_hash"`
-	SSHUrl            string   `json:"ssh_url"`
-	DeployKey         string   `json:"deploy_key"`
-	SSHKnownHosts     string   `json:"ssh_known_hosts"`
-	SharedFiles       []string `json:"shared_files"`
-	SharedDirectories []string `json:"shared_directories"`
-	BuildScript       string   `json:"build_script"`
-	EnvContent        string   `json:"env_content"`
-	PHPVersion        string   `json:"php_version"`
-	AppType           string   `json:"app_type"`
-	NodeVersion       string   `json:"node_version"`
-	PackageManager    string   `json:"package_manager"`
-	CacheNodeModules  bool     `json:"cache_node_modules"`
-	PreDeployScript   string   `json:"pre_deploy_script"`
-	PostDeployScript  string   `json:"post_deploy_script"`
+	DeploymentID       string   `json:"deployment_id"`
+	AppPath            string   `json:"app_path"`
+	Username           string   `json:"username"`
+	Repository         string   `json:"repository"`
+	Branch             string   `json:"branch"`
+	CommitHash         string   `json:"commit_hash"`
+	SSHUrl             string   `json:"ssh_url"`
+	DeployKey          string   `json:"deploy_key"`
+	ComposerDeployKeys []string `json:"composer_deploy_keys"`
+	SSHKnownHosts      string   `json:"ssh_known_hosts"`
+	SharedFiles        []string `json:"shared_files"`
+	SharedDirectories  []string `json:"shared_directories"`
+	BuildScript        string   `json:"build_script"`
+	EnvContent         string   `json:"env_content"`
+	PHPVersion         string   `json:"php_version"`
+	AppType            string   `json:"app_type"`
+	NodeVersion        string   `json:"node_version"`
+	PackageManager     string   `json:"package_manager"`
+	CacheNodeModules   bool     `json:"cache_node_modules"`
+	PreDeployScript    string   `json:"pre_deploy_script"`
+	PostDeployScript   string   `json:"post_deploy_script"`
 }
 
 func (e *Executor) handleDeploy(ctx context.Context, payload json.RawMessage) comm.JobResult {
@@ -1768,6 +1769,64 @@ export HOME="$SITEKIT_HOME"
 	}
 
 	if p.BuildScript != "" {
+		buildEnvironment := append([]string{}, scriptEnvironment...)
+
+		if len(p.ComposerDeployKeys) > 0 {
+			knownHosts, err := os.ReadFile(knownHostsPath)
+			if err != nil {
+				return comm.JobResult{
+					Success: false,
+					Output:  output.String(),
+					Error:   "Failed to read trusted known_hosts for Composer: " + err.Error(),
+				}
+			}
+			if strings.TrimSpace(string(knownHosts)) == "" {
+				return comm.JobResult{
+					Success: false,
+					Output:  output.String(),
+					Error:   "Composer SSH credentials require a trusted known_hosts file",
+				}
+			}
+
+			composerKnownHostsPath, err := stageSSHFile(knownHosts, "sitekit-composer-known-hosts-*", uid, gid)
+			if err != nil {
+				return comm.JobResult{
+					Success: false,
+					Output:  output.String(),
+					Error:   "Failed to stage trusted known_hosts for Composer: " + err.Error(),
+				}
+			}
+			defer os.Remove(composerKnownHostsPath)
+
+			composerKeyPaths := make([]string, 0, len(p.ComposerDeployKeys))
+			for _, privateKey := range p.ComposerDeployKeys {
+				if strings.TrimSpace(privateKey) == "" {
+					return comm.JobResult{
+						Success: false,
+						Output:  output.String(),
+						Error:   "Composer deploy key cannot be empty",
+					}
+				}
+
+				keyPath, err := stageSSHFile([]byte(privateKey), "sitekit-composer-key-*", uid, gid)
+				if err != nil {
+					return comm.JobResult{
+						Success: false,
+						Output:  output.String(),
+						Error:   "Failed to stage Composer deploy key: " + err.Error(),
+					}
+				}
+				defer func(path string) {
+					if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+						log.Warn().Err(err).Msg("Failed to remove temporary Composer deploy key")
+					}
+				}(keyPath)
+				composerKeyPaths = append(composerKeyPaths, keyPath)
+			}
+
+			buildEnvironment = append(buildEnvironment, composerSSHEnvironment(composerKeyPaths, composerKnownHostsPath)...)
+		}
+
 		output.WriteString("Running build script...\n")
 		scriptPath := filepath.Join(releaseDir, ".sitekit-deploy.sh")
 		scriptContent := "#!/bin/bash\nset -e\n"
@@ -1778,7 +1837,7 @@ export HOME="$SITEKIT_HOME"
 			return comm.JobResult{Success: false, Output: output.String(), Error: "Failed to write build script: " + err.Error()}
 		}
 
-		out, _, err = e.runCommandAsUser(ctx, p.Username, releaseDir, scriptEnvironment, "bash", scriptPath)
+		out, _, err = e.runCommandAsUser(ctx, p.Username, releaseDir, buildEnvironment, "bash", scriptPath)
 		output.WriteString(out + "\n")
 		e.runCommandAsUser(ctx, p.Username, releaseDir, nil, "rm", "-f", scriptPath)
 		if err != nil {

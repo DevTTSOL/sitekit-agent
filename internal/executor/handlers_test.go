@@ -12,7 +12,7 @@ import (
 
 func TestDeployPayloadParsesEnvironmentContent(t *testing.T) {
 	const expected = "APP_KEY=base64:example\n"
-	payload := []byte(`{"env_content":"APP_KEY=base64:example\n"}`)
+	payload := []byte(`{"env_content":"APP_KEY=base64:example\n","composer_deploy_keys":["test-private-key"]}`)
 
 	var parsed deployPayload
 	if err := json.Unmarshal(payload, &parsed); err != nil {
@@ -20,6 +20,9 @@ func TestDeployPayloadParsesEnvironmentContent(t *testing.T) {
 	}
 	if parsed.EnvContent != expected {
 		t.Fatalf("EnvContent = %q, want %q", parsed.EnvContent, expected)
+	}
+	if len(parsed.ComposerDeployKeys) != 1 || parsed.ComposerDeployKeys[0] != "test-private-key" {
+		t.Fatalf("ComposerDeployKeys = %#v, want one configured key", parsed.ComposerDeployKeys)
 	}
 }
 

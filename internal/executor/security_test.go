@@ -237,6 +237,58 @@ func TestIsSSHRemote(t *testing.T) {
 	}
 }
 
+func TestStageSSHFileUsesPrivatePermissionsAndOwner(t *testing.T) {
+	path, err := stageSSHFile([]byte("private credential"), "sitekit-test-key-*", os.Getuid(), os.Getgid())
+	if err != nil {
+		t.Fatalf("stageSSHFile returned an error: %v", err)
+	}
+	defer os.Remove(path)
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat staged file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Fatalf("staged file mode = %04o, want 0600", got)
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read staged file: %v", err)
+	}
+	if string(content) != "private credential" {
+		t.Fatalf("staged file contents = %q, want private credential", content)
+	}
+}
+
+func TestComposerSSHEnvironmentUsesAllKeysAndPinnedKnownHosts(t *testing.T) {
+	environment := composerSSHEnvironment(
+		[]string{"/tmp/key one", "/tmp/key-two"},
+		"/tmp/known hosts",
+	)
+	if len(environment) != 1 {
+		t.Fatalf("environment contains %d values, want one", len(environment))
+	}
+
+	command := strings.TrimPrefix(environment[0], "GIT_SSH_COMMAND=")
+	for _, expected := range []string{
+		"'StrictHostKeyChecking=yes'",
+		"'UserKnownHostsFile=/tmp/known hosts'",
+		"'-i' '/tmp/key one'",
+		"'-i' '/tmp/key-two'",
+	} {
+		if !strings.Contains(command, expected) {
+			t.Errorf("SSH command %q does not contain %q", command, expected)
+		}
+	}
+}
+
+func TestComposerSSHEnvironmentIsEmptyWithoutKeys(t *testing.T) {
+	if environment := composerSSHEnvironment(nil, "/tmp/known_hosts"); environment != nil {
+		t.Fatalf("environment = %#v, want nil", environment)
+	}
+}
+
 func TestMySQLDefaultsQuoteCredentialsAndRejectNewlines(t *testing.T) {
 	defaults, err := mysqlDefaultsContent(`sitekit`, `pass"\line`)
 	if err != nil {
