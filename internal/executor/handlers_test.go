@@ -12,7 +12,7 @@ import (
 
 func TestDeployPayloadParsesEnvironmentContent(t *testing.T) {
 	const expected = "APP_KEY=base64:example\n"
-	payload := []byte(`{"env_content":"APP_KEY=base64:example\n","composer_deploy_keys":["test-private-key"]}`)
+	payload := []byte(`{"env_content":"APP_KEY=base64:example\n","composer_deploy_keys":["test-private-key"],"composer_deploy_key_repositories":["lteran9/BingAPI"]}`)
 
 	var parsed deployPayload
 	if err := json.Unmarshal(payload, &parsed); err != nil {
@@ -23,6 +23,9 @@ func TestDeployPayloadParsesEnvironmentContent(t *testing.T) {
 	}
 	if len(parsed.ComposerDeployKeys) != 1 || parsed.ComposerDeployKeys[0] != "test-private-key" {
 		t.Fatalf("ComposerDeployKeys = %#v, want one configured key", parsed.ComposerDeployKeys)
+	}
+	if len(parsed.ComposerDeployKeyRepos) != 1 || parsed.ComposerDeployKeyRepos[0] != "lteran9/BingAPI" {
+		t.Fatalf("ComposerDeployKeyRepos = %#v, want one repository mapping", parsed.ComposerDeployKeyRepos)
 	}
 }
 

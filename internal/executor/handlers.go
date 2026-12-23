@@ -1449,27 +1449,28 @@ func setReleaseDirectoryPermissions(path string) error {
 }
 
 type deployPayload struct {
-	DeploymentID       string   `json:"deployment_id"`
-	AppPath            string   `json:"app_path"`
-	Username           string   `json:"username"`
-	Repository         string   `json:"repository"`
-	Branch             string   `json:"branch"`
-	CommitHash         string   `json:"commit_hash"`
-	SSHUrl             string   `json:"ssh_url"`
-	DeployKey          string   `json:"deploy_key"`
-	ComposerDeployKeys []string `json:"composer_deploy_keys"`
-	SSHKnownHosts      string   `json:"ssh_known_hosts"`
-	SharedFiles        []string `json:"shared_files"`
-	SharedDirectories  []string `json:"shared_directories"`
-	BuildScript        string   `json:"build_script"`
-	EnvContent         string   `json:"env_content"`
-	PHPVersion         string   `json:"php_version"`
-	AppType            string   `json:"app_type"`
-	NodeVersion        string   `json:"node_version"`
-	PackageManager     string   `json:"package_manager"`
-	CacheNodeModules   bool     `json:"cache_node_modules"`
-	PreDeployScript    string   `json:"pre_deploy_script"`
-	PostDeployScript   string   `json:"post_deploy_script"`
+	DeploymentID           string   `json:"deployment_id"`
+	AppPath                string   `json:"app_path"`
+	Username               string   `json:"username"`
+	Repository             string   `json:"repository"`
+	Branch                 string   `json:"branch"`
+	CommitHash             string   `json:"commit_hash"`
+	SSHUrl                 string   `json:"ssh_url"`
+	DeployKey              string   `json:"deploy_key"`
+	ComposerDeployKeys     []string `json:"composer_deploy_keys"`
+	ComposerDeployKeyRepos []string `json:"composer_deploy_key_repositories"`
+	SSHKnownHosts          string   `json:"ssh_known_hosts"`
+	SharedFiles            []string `json:"shared_files"`
+	SharedDirectories      []string `json:"shared_directories"`
+	BuildScript            string   `json:"build_script"`
+	EnvContent             string   `json:"env_content"`
+	PHPVersion             string   `json:"php_version"`
+	AppType                string   `json:"app_type"`
+	NodeVersion            string   `json:"node_version"`
+	PackageManager         string   `json:"package_manager"`
+	CacheNodeModules       bool     `json:"cache_node_modules"`
+	PreDeployScript        string   `json:"pre_deploy_script"`
+	PostDeployScript       string   `json:"post_deploy_script"`
 }
 
 func (e *Executor) handleDeploy(ctx context.Context, payload json.RawMessage) comm.JobResult {
@@ -1772,6 +1773,14 @@ export HOME="$SITEKIT_HOME"
 		buildEnvironment := append([]string{}, scriptEnvironment...)
 
 		if len(p.ComposerDeployKeys) > 0 {
+			if len(p.ComposerDeployKeyRepos) != 0 && len(p.ComposerDeployKeyRepos) != len(p.ComposerDeployKeys) {
+				return comm.JobResult{
+					Success: false,
+					Output:  output.String(),
+					Error:   "Composer deploy key repository mapping does not match the key count",
+				}
+			}
+
 			knownHosts, err := os.ReadFile(knownHostsPath)
 			if err != nil {
 				return comm.JobResult{
@@ -1788,7 +1797,7 @@ export HOME="$SITEKIT_HOME"
 				}
 			}
 
-			composerKnownHostsPath, err := stageSSHFile(knownHosts, "sitekit-composer-known-hosts-*", uid, gid)
+			composerKnownHostsPath, err := stageSSHFile(knownHosts, "sitekit-composer-known-hosts-*", uid, gid, 0600)
 			if err != nil {
 				return comm.JobResult{
 					Success: false,
@@ -1799,6 +1808,7 @@ export HOME="$SITEKIT_HOME"
 			defer os.Remove(composerKnownHostsPath)
 
 			composerKeyPaths := make([]string, 0, len(p.ComposerDeployKeys))
+			seenRepositories := make(map[string]struct{}, len(p.ComposerDeployKeys))
 			for _, privateKey := range p.ComposerDeployKeys {
 				if strings.TrimSpace(privateKey) == "" {
 					return comm.JobResult{
@@ -1808,7 +1818,7 @@ export HOME="$SITEKIT_HOME"
 					}
 				}
 
-				keyPath, err := stageSSHFile([]byte(privateKey), "sitekit-composer-key-*", uid, gid)
+				keyPath, err := stageSSHFile([]byte(privateKey), "sitekit-composer-key-*", uid, gid, 0600)
 				if err != nil {
 					return comm.JobResult{
 						Success: false,
@@ -1824,7 +1834,55 @@ export HOME="$SITEKIT_HOME"
 				composerKeyPaths = append(composerKeyPaths, keyPath)
 			}
 
-			buildEnvironment = append(buildEnvironment, composerSSHEnvironment(composerKeyPaths, composerKnownHostsPath)...)
+			if len(p.ComposerDeployKeyRepos) == 0 {
+				buildEnvironment = append(buildEnvironment, composerSSHEnvironment(
+					sshCommandWithKeys(composerKeyPaths, composerKnownHostsPath),
+				)...)
+			} else {
+				composerKeys := make([]composerSSHKey, 0, len(composerKeyPaths))
+				for index, repository := range p.ComposerDeployKeyRepos {
+					if !composerRepositoryPattern.MatchString(repository) {
+						return comm.JobResult{
+							Success: false,
+							Output:  output.String(),
+							Error:   "Invalid Composer deploy-key repository",
+						}
+					}
+					if _, exists := seenRepositories[repository]; exists {
+						return comm.JobResult{
+							Success: false,
+							Output:  output.String(),
+							Error:   "Duplicate Composer deploy-key repository",
+						}
+					}
+					seenRepositories[repository] = struct{}{}
+					composerKeys = append(composerKeys, composerSSHKey{
+						repository: repository,
+						keyPath:    composerKeyPaths[index],
+					})
+				}
+
+				sshWrapper, err := composerSSHWrapper(composerKeys, composerKnownHostsPath)
+				if err != nil {
+					return comm.JobResult{
+						Success: false,
+						Output:  output.String(),
+						Error:   "Failed to configure Composer SSH credentials: " + err.Error(),
+					}
+				}
+
+				sshWrapperPath, err := stageSSHFile([]byte(sshWrapper), "sitekit-composer-ssh-wrapper-*", uid, gid, 0700)
+				if err != nil {
+					return comm.JobResult{
+						Success: false,
+						Output:  output.String(),
+						Error:   "Failed to stage Composer SSH wrapper: " + err.Error(),
+					}
+				}
+				defer os.Remove(sshWrapperPath)
+
+				buildEnvironment = append(buildEnvironment, composerSSHEnvironment(shellQuote(sshWrapperPath))...)
+			}
 		}
 
 		output.WriteString("Running build script...\n")

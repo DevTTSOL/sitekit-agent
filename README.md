@@ -126,10 +126,11 @@ The agent reads configuration from `/opt/sitekit/agent.yaml`:
 `saas_url` must use HTTPS except for an explicit loopback development endpoint.
 SSH deployments require a trusted `ssh_known_hosts` entry and a full commit
 hash. Private Composer repositories may use repository-scoped, read-only SSH
-deploy keys. The agent stages those keys and the trusted host keys only for the
-deployment build script, then removes the temporary files. File and log jobs
-must identify the managed `username`; a caller-supplied `base_path` is not
-treated as an authorization boundary.
+deploy keys. Each key is selected for its matching repository, and the agent
+stages those keys and the trusted host keys only for the deployment build
+script before removing the temporary files. File and log jobs must identify the
+managed `username`; a caller-supplied `base_path` is not treated as an
+authorization boundary.
 
 ## Developed By
 

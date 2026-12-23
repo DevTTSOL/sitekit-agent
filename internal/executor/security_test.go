@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -238,7 +239,7 @@ func TestIsSSHRemote(t *testing.T) {
 }
 
 func TestStageSSHFileUsesPrivatePermissionsAndOwner(t *testing.T) {
-	path, err := stageSSHFile([]byte("private credential"), "sitekit-test-key-*", os.Getuid(), os.Getgid())
+	path, err := stageSSHFile([]byte("private credential"), "sitekit-test-key-*", os.Getuid(), os.Getgid(), 0600)
 	if err != nil {
 		t.Fatalf("stageSSHFile returned an error: %v", err)
 	}
@@ -261,30 +262,82 @@ func TestStageSSHFileUsesPrivatePermissionsAndOwner(t *testing.T) {
 	}
 }
 
-func TestComposerSSHEnvironmentUsesAllKeysAndPinnedKnownHosts(t *testing.T) {
-	environment := composerSSHEnvironment(
-		[]string{"/tmp/key one", "/tmp/key-two"},
-		"/tmp/known hosts",
-	)
-	if len(environment) != 1 {
-		t.Fatalf("environment contains %d values, want one", len(environment))
+func TestComposerSSHWrapperSelectsKeyByRepositoryAndNormalizesPath(t *testing.T) {
+	tempDir := t.TempDir()
+	binDir := filepath.Join(tempDir, "bin")
+	if err := os.Mkdir(binDir, 0700); err != nil {
+		t.Fatal(err)
 	}
 
-	command := strings.TrimPrefix(environment[0], "GIT_SSH_COMMAND=")
-	for _, expected := range []string{
-		"'StrictHostKeyChecking=yes'",
-		"'UserKnownHostsFile=/tmp/known hosts'",
-		"'-i' '/tmp/key one'",
-		"'-i' '/tmp/key-two'",
-	} {
-		if !strings.Contains(command, expected) {
-			t.Errorf("SSH command %q does not contain %q", command, expected)
-		}
+	argsLog := filepath.Join(tempDir, "ssh-args")
+	fakeSSH := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SSH_ARGS_LOG\"\n"
+	if err := os.WriteFile(filepath.Join(binDir, "ssh"), []byte(fakeSSH), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SSH_ARGS_LOG", argsLog)
+
+	wrapper, err := composerSSHWrapper([]composerSSHKey{
+		{repository: "DevTTSOL/Shared", keyPath: "/tmp/shared-key"},
+		{repository: "lteran9/BingAPI", keyPath: "/tmp/bingapi-key"},
+	}, "/tmp/known_hosts")
+	if err != nil {
+		t.Fatalf("composerSSHWrapper returned an error: %v", err)
+	}
+	wrapperPath := filepath.Join(tempDir, "ssh-wrapper")
+	if err := os.WriteFile(wrapperPath, []byte(wrapper), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name           string
+		remoteCommand  string
+		expectedKey    string
+		unexpectedKey  string
+		expectedRemote string
+	}{
+		{
+			name:           "BingAPI selects its key and trims the Composer trailing space",
+			remoteCommand:  "git-upload-pack 'lteran9/bingapi.git '",
+			expectedKey:    "/tmp/bingapi-key",
+			unexpectedKey:  "/tmp/shared-key",
+			expectedRemote: "lteran9/bingapi.git'",
+		},
+		{
+			name:           "Shared uses its own deploy key",
+			remoteCommand:  "git-upload-pack 'DevTTSOL/Shared.git'",
+			expectedKey:    "/tmp/shared-key",
+			unexpectedKey:  "/tmp/bingapi-key",
+			expectedRemote: "DevTTSOL/Shared.git'",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := exec.Command(wrapperPath, "git@github.com", test.remoteCommand)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("SSH wrapper failed: %v: %s\nwrapper:\n%s", err, output, wrapper)
+			}
+
+			args, err := os.ReadFile(argsLog)
+			if err != nil {
+				t.Fatalf("read fake SSH arguments: %v", err)
+			}
+			if !strings.Contains(string(args), test.expectedKey) {
+				t.Fatalf("SSH args %q do not contain matching key %q", args, test.expectedKey)
+			}
+			if strings.Contains(string(args), test.unexpectedKey) {
+				t.Fatalf("SSH args %q contain another repository's key %q", args, test.unexpectedKey)
+			}
+			if !strings.Contains(string(args), test.expectedRemote) {
+				t.Fatalf("SSH args %q do not contain normalized repository %q", args, test.expectedRemote)
+			}
+		})
 	}
 }
 
-func TestComposerSSHEnvironmentIsEmptyWithoutKeys(t *testing.T) {
-	if environment := composerSSHEnvironment(nil, "/tmp/known_hosts"); environment != nil {
+func TestComposerSSHEnvironmentIsEmptyWithoutWrapper(t *testing.T) {
+	if environment := composerSSHEnvironment(""); environment != nil {
 		t.Fatalf("environment = %#v, want nil", environment)
 	}
 }

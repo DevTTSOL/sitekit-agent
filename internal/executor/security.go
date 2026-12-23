@@ -15,9 +15,10 @@ import (
 )
 
 var (
-	managedUsernamePattern = regexp.MustCompile(`^(?:sitekit|hm_[a-z0-9_-]{1,30})$`)
-	sqlIdentifierPattern   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$`)
-	ufwTokenPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:,=-]*$`)
+	managedUsernamePattern    = regexp.MustCompile(`^(?:sitekit|hm_[a-z0-9_-]{1,30})$`)
+	sqlIdentifierPattern      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$`)
+	ufwTokenPattern           = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:,=-]*$`)
+	composerRepositoryPattern = regexp.MustCompile(`\A[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\z`)
 )
 
 func lookupManagedUser(username string) (*user.User, error) {
@@ -308,7 +309,7 @@ func writeUserFile(username, path string, content []byte, mode os.FileMode) erro
 	return file.Close()
 }
 
-func stageSSHFile(content []byte, prefix string, uid, gid int) (string, error) {
+func stageSSHFile(content []byte, prefix string, uid, gid int, mode os.FileMode) (string, error) {
 	file, err := os.CreateTemp("", prefix)
 	if err != nil {
 		return "", err
@@ -328,7 +329,7 @@ func stageSSHFile(content []byte, prefix string, uid, gid int) (string, error) {
 		cleanup()
 		return "", err
 	}
-	if err := file.Chmod(0600); err != nil {
+	if err := file.Chmod(mode); err != nil {
 		cleanup()
 		return "", err
 	}
@@ -495,10 +496,57 @@ func sshCommandWithKeys(keyPaths []string, knownHostsPath string) string {
 	return strings.Join(parts, " ")
 }
 
-func composerSSHEnvironment(keyPaths []string, knownHostsPath string) []string {
-	if len(keyPaths) == 0 {
+type composerSSHKey struct {
+	repository string
+	keyPath    string
+}
+
+func composerSSHWrapper(keys []composerSSHKey, knownHostsPath string) (string, error) {
+	if len(keys) == 0 {
+		return "", nil
+	}
+
+	keys = append([]composerSSHKey(nil), keys...)
+	sort.Slice(keys, func(i, j int) bool {
+		return keys[i].repository < keys[j].repository
+	})
+
+	var script strings.Builder
+	script.WriteString("#!/bin/bash\nset -euo pipefail\n")
+	script.WriteString("shopt -s nocasematch\n")
+	script.WriteString("if [ \"$#\" -eq 0 ]; then exit 2; fi\n")
+	script.WriteString("args=(\"$@\")\n")
+	script.WriteString("last_index=$((${#args[@]} - 1))\n")
+	script.WriteString("remote_command=\"${args[$last_index]}\"\n")
+	script.WriteString("case \"$*\" in\n")
+
+	for _, key := range keys {
+		if !composerRepositoryPattern.MatchString(key.repository) {
+			return "", fmt.Errorf("invalid Composer repository %q", key.repository)
+		}
+		if key.keyPath == "" {
+			return "", fmt.Errorf("Composer repository %q has no staged SSH key", key.repository)
+		}
+
+		remotePathPattern := "(" + regexp.QuoteMeta(key.repository) + `\.git)[[:space:]]+`
+		normalizeRemotePath := "s#" + remotePathPattern + `#\1#gI`
+		script.WriteString("  *github.com*" + key.repository + ".git*)\n")
+		script.WriteString("    remote_command=$(printf '%s' \"$remote_command\" | sed -E " + shellQuote(normalizeRemotePath) + ")\n")
+		script.WriteString("    args[$last_index]=\"$remote_command\"\n")
+		script.WriteString("    exec " + sshCommandWithKeys([]string{key.keyPath}, knownHostsPath) + " \"${args[@]}\"\n")
+		script.WriteString("    ;;\n")
+	}
+
+	script.WriteString("esac\n")
+	script.WriteString("exec " + sshCommandWithKeys(nil, knownHostsPath) + " \"${args[@]}\"\n")
+
+	return script.String(), nil
+}
+
+func composerSSHEnvironment(wrapperPath string) []string {
+	if wrapperPath == "" {
 		return nil
 	}
 
-	return []string{"GIT_SSH_COMMAND=" + sshCommandWithKeys(keyPaths, knownHostsPath)}
+	return []string{"GIT_SSH_COMMAND=" + shellQuote(wrapperPath)}
 }
